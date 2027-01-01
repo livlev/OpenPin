@@ -931,6 +931,39 @@ def load_transcript(session_id) -> dict | None:
     return transcripts.load(TRANSCRIPTS_DIR / f"{session_id}.json")
 
 
+@bp.route("/transcripts/plaud-notes", methods=["POST"])
+def plaud_notes_export():
+    from collections import Counter
+    from app.state import cloud, plaud_notes
+
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "Invalid request"}), 400
+    if body.get("stop") is True:
+        update_config(lambda c: c.pop("plaud_notes_vault", None))
+        return jsonify({"stopped": True})
+    try:
+        sid = validate_session_id(body.get("session_id"))
+        root = Path(body["root"])
+        if not root.is_absolute() or not root.is_dir():
+            raise ValueError()
+    except (KeyError, TypeError, ValueError, OSError):
+        return jsonify({"error": "Choose an existing folder"}), 400
+    cfg = load_config()
+    data = load_transcript(sid)
+    if not data or not cfg.get("cloud_file_ids", {}).get(sid) or sid in cfg.get("deleted_ids", []):
+        return jsonify({"error": "No Plaud transcript"}), 404
+    stats = Counter()
+    try:
+        api = cloud.cloud_api if cloud.is_logged_in() else None
+        plaud_notes.sync_note(api, cfg, sid, data, stats, str(root))
+        if body.get("auto") is True:
+            update_config(lambda c: c.update(plaud_notes_vault=str(root)))
+    except (OSError, ValueError):
+        return jsonify({"error": "Could not write the OpenPin folder"}), 400
+    return jsonify(dict(stats))
+
+
 @bp.route("/transcripts/plaud-card", methods=["POST"])
 def plaud_card():
     from app.state import cloud, plaud_cache
